@@ -11,12 +11,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check google-services.json
-        run: |
-          if [ ! -f app/google-services.json ]; then
-            echo "::warning::Нет app/google-services.json — APK соберётся, но вход не заработает (см. SETUP.md)"
-          fi
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
