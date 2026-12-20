@@ -14,8 +14,7 @@ jobs:
       - name: Check google-services.json
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "::error::Нет файла app/google-services.json (см. SETUP.md)"
-            exit 1
+            echo "::warning::Нет app/google-services.json — APK соберётся, но вход не заработает (см. SETUP.md)"
           fi
 
       - uses: actions/setup-java@v4
