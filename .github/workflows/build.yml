@@ -14,7 +14,7 @@ jobs:
       - name: Check google-services.json
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "::error::Нет файла app/google-services.json. Скачай его из Firebase Console (см. SETUP.md) и положи в папку app/"
+            echo "::error::Нет файла app/google-services.json (см. SETUP.md)"
             exit 1
           fi
 
@@ -27,10 +27,10 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build user APK
+        run: gradle assembleUserDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mp3-to-midi-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: mp3-to-midi-USER-apk
+          path: app/build/outputs/apk/user/debug/*.apk

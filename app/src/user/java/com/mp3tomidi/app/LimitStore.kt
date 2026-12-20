@@ -12,6 +12,9 @@ object LimitStore {
     const val MAX = 10
     const val LIMIT_MSG = "Лимит исчерпан: 10 конвертаций в день. Приходи завтра."
 
+    fun label(left: Int?): String =
+        if (left != null) "Осталось сегодня: $left из $MAX" else "Осталось сегодня: нет связи"
+
     private val db get() = FirebaseFirestore.getInstance()
 
     // то же число, которое считают правила: year*10000 + month*100 + day (UTC)

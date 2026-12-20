@@ -1,7 +1,6 @@
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
-    id 'com.google.gms.google-services'
 }
 
 android {
@@ -14,6 +13,12 @@ android {
         targetSdk 34
         versionCode 2
         versionName "1.1"
+    }
+
+    flavorDimensions 'mode'
+    productFlavors {
+        // обычная версия: вход через Firebase + лимит 10 в день
+        user { dimension 'mode' }
     }
 
     // Фиксированный ключ: SHA-1 не меняется между сборками, Google-вход работает стабильно
@@ -45,8 +50,13 @@ android {
 }
 
 dependencies {
-    implementation platform('com.google.firebase:firebase-bom:33.5.1')
-    implementation 'com.google.firebase:firebase-auth'
-    implementation 'com.google.firebase:firebase-firestore'
-    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+    userImplementation platform('com.google.firebase:firebase-bom:33.5.1')
+    userImplementation 'com.google.firebase:firebase-auth'
+    userImplementation 'com.google.firebase:firebase-firestore'
+    userImplementation 'com.google.android.gms:play-services-auth:21.2.0'
+}
+
+// google-services нужен только если положили google-services.json (админ-версии он не нужен)
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
 }
