@@ -13,9 +13,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.firebase.auth.FirebaseAuth
 
 class MainActivity : Activity() {
 
@@ -30,6 +27,11 @@ class MainActivity : Activity() {
     private lateinit var pickBtn: Button
     private lateinit var saveBtn: Button
 
+    private lateinit var offline: TextView
+    private lateinit var logoutBtn: Button
+    private var wasOnline = true
+    private var stopWatch: (() -> Unit)? = null
+
     @Volatile private var busy = false
     private var midiBytes: ByteArray? = null
     private var midiName = "output.mid"
@@ -39,14 +41,14 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val user = FirebaseAuth.getInstance().currentUser
-        if (user == null) {
+        val u = Access.uid()
+        if (u == null) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
             return
         }
-        uid = user.uid
-        userEmail = user.email ?: ""
+        uid = u
+        userEmail = Access.email()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -76,9 +78,19 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            text = "Осталось сегодня: …"
+            text = if (Access.isAdmin) "Без лимита" else "Осталось сегодня: …"
         }
         root.addView(counter, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        offline = TextView(this).apply {
+            setTextColor(Color.parseColor("#FF6B6B"))
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            text = Net.OFFLINE_MSG
+            visibility = View.GONE
+        }
+        root.addView(offline, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
 
         pickBtn = Ui.button(this, "Выбрать аудиофайл") { pickFile() }
         root.addView(pickBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(36) })
@@ -105,39 +117,61 @@ class MainActivity : Activity() {
         saveBtn.visibility = View.GONE
         root.addView(saveBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(24) })
 
-        val logout = Ui.button(this, "Выйти из аккаунта") { logout() }
-        root.addView(logout, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(32) })
+        logoutBtn = Ui.button(this, "Выйти из аккаунта") { logout() }
+        logoutBtn.visibility = if (Access.isAdmin) View.GONE else View.VISIBLE
+        root.addView(logoutBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(32) })
 
         setContentView(root)
+        applyNet()
         refreshCounter()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyNet()
+        stopWatch = Net.watch(applicationContext) { runOnUiThread { applyNet() } }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopWatch?.invoke()
+        stopWatch = null
+    }
+
+    /** Без интернета все действия заблокированы. */
+    private fun applyNet() {
+        val online = Net.isOnline(this)
+        offline.visibility = if (online) View.GONE else View.VISIBLE
+        val canPick = online && !busy
+        pickBtn.isEnabled = canPick
+        pickBtn.alpha = if (canPick) 1f else 0.4f
+        saveBtn.isEnabled = online
+        saveBtn.alpha = if (online) 1f else 0.4f
+        if (online && !wasOnline) refreshCounter()
+        wasOnline = online
     }
 
     private fun logout() {
         if (busy) return
-        FirebaseAuth.getInstance().signOut()
-        try {
-            GoogleSignIn.getClient(this, GoogleSignInOptions.DEFAULT_SIGN_IN).signOut()
-        } catch (_: Throwable) {}
+        Access.signOut(this)
         startActivity(Intent(this, LoginActivity::class.java))
         finish()
     }
 
     private fun refreshCounter() {
-        LimitStore.remaining(uid) { left, _ ->
-            counter.text = if (left != null) "Осталось сегодня: $left из ${LimitStore.MAX}" else "Осталось сегодня: нет связи"
-        }
+        LimitStore.remaining(uid) { left, _ -> counter.text = LimitStore.label(left) }
     }
 
     private fun setRunning(running: Boolean) {
         busy = running
-        pickBtn.isEnabled = !running
-        pickBtn.alpha = if (running) 0.4f else 1f
         progress.visibility = if (running) View.VISIBLE else View.INVISIBLE
         if (running) progress.progress = 0
+        applyNet()
     }
 
     private fun pickFile() {
         if (busy) return
+        if (!Net.isOnline(this)) { applyNet(); status.text = Net.OFFLINE_MSG; return }
         setRunning(true)
         status.text = "Проверяю лимит..."
         LimitStore.remaining(uid) { left, err ->
@@ -145,7 +179,7 @@ class MainActivity : Activity() {
             if (left == null) {
                 status.text = "Нужен интернет: ${err ?: ""}"
             } else {
-                counter.text = "Осталось сегодня: $left из ${LimitStore.MAX}"
+                counter.text = LimitStore.label(left)
                 if (left <= 0) {
                     status.text = LimitStore.LIMIT_MSG
                 } else {
@@ -178,6 +212,7 @@ class MainActivity : Activity() {
 
     private fun startConversion(uri: Uri) {
         if (busy) return
+        if (!Net.isOnline(this)) { applyNet(); status.text = Net.OFFLINE_MSG; return }
         setRunning(true)
         midiBytes = null
         saveBtn.visibility = View.GONE
@@ -201,7 +236,7 @@ class MainActivity : Activity() {
                             status.text = "Ошибка: ${err ?: ""}"
                             refreshCounter()
                         } else {
-                            counter.text = "Осталось сегодня: $left из ${LimitStore.MAX}"
+                            counter.text = LimitStore.label(left)
                             midiBytes = bytes
                             midiName = "$base.mid"
                             status.text = "Готово: ${notes.size} нот"
@@ -221,6 +256,7 @@ class MainActivity : Activity() {
 
     private fun askSave() {
         if (midiBytes == null) return
+        if (!Net.isOnline(this)) { applyNet(); status.text = Net.OFFLINE_MSG; return }
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "audio/midi"
