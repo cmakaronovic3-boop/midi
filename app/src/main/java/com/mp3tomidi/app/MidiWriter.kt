@@ -11,8 +11,8 @@ object MidiWriter {
 
     private class Ev(val tick: Long, val on: Boolean, val midi: Int, val vel: Int)
 
-    private const val MIN_VELOCITY = 25
-    private const val MAX_VOICES = 10
+    private const val MIN_VELOCITY = 35
+    private const val MAX_VOICES = 6
 
     private class Held(val midi: Int, val start: Double, var end: Double, val velocity: Int)
 

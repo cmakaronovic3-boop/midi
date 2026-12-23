@@ -49,7 +49,7 @@ class PianoRoll(context: Context) : View(context) {
         val from = DoubleArray(128) { -1.0 }
         val to = DoubleArray(128)
         for (n in list) {
-            if (n.velocity < 25) continue
+            if (n.velocity < 45) continue
             val m = n.midi
             if (from[m] >= 0 && n.startSec - to[m] < 0.01 && n.endSec - from[m] <= 0.25) {
                 to[m] = n.endSec
@@ -158,12 +158,8 @@ class PianoRoll(context: Context) : View(context) {
                 if (n.start <= t && n.end >= t - 0.03) pressed[n.midi] = true
                 val l = xs[n.midi] + 0.5f
                 val r = xs[n.midi] + ws[n.midi] - 0.5f
-                paint.color = if (dark) noteDark else noteEdge
-                canvas.drawRoundRect(l, high + 1, r, low - 1, radius, radius, paint)
-                if (!dark) {
-                    paint.color = note
-                    canvas.drawRoundRect(l + 1, high + 2, r - 1, low - 2, radius, radius, paint)
-                }
+                paint.color = if (dark) noteDark else note
+                canvas.drawRect(l, high + 1, r, low - 1, paint)
             }
         }
         canvas.restore()
@@ -192,7 +188,7 @@ class PianoRoll(context: Context) : View(context) {
 
         val p = player ?: return
         if (p.isPlaying) {
-            postInvalidateOnAnimation()
+            postInvalidateDelayed(33) // ~30 кадров/с, чтобы не грузить телефон
         } else { // значок «играть», как в ленте видео
             val cx = w / 2
             val cy = (rollTop + keyTop) / 2
