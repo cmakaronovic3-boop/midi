@@ -66,7 +66,7 @@ object Transcriber {
         gmax = amp.maxOf { a -> a.max() }
         if (gmax <= 0f) return emptyList()
 
-        val floor = gmax * 0.02f
+        val floor = gmax * 0.04f
         val notes = ArrayList<Note>()
         val startF = IntArray(keys) { -1 }
         val peak = FloatArray(keys)
@@ -84,7 +84,7 @@ object Transcriber {
             val order = (0 until keys).filter { k ->
                 a[k] > floor &&
                     // соседние клавиши — «протечка» спектра, берём только вершину
-                    (k == 0 || a[k] >= 0.7f * a[k - 1]) && (k == keys - 1 || a[k] >= 0.7f * a[k + 1])
+                    (k == 0 || a[k] >= a[k - 1]) && (k == keys - 1 || a[k] >= a[k + 1])
             }.sortedByDescending { a[it] }.take(MAX_KEYS)
             on.fill(false)
             for (k in order) on[k] = true
@@ -100,7 +100,13 @@ object Transcriber {
         }
         for (k in 0 until keys) if (startF[k] >= 0) close(k, nFrames)
         // одиночные тихие «чирики» — это помехи, а не музыка
-        notes.removeAll { it.endSec - it.startSec < 0.05 && it.velocity < 30 }
+        val byKey = notes.groupBy { it.midi }
+        notes.removeAll { n ->
+            n.endSec - n.startSec <= 0.05 && n.velocity < 50 &&
+                byKey.getValue(n.midi).none { o ->
+                    o !== n && (abs(o.startSec - n.endSec) < 0.05 || abs(n.startSec - o.endSec) < 0.05)
+                }
+        }
         notes.sortBy { it.startSec }
         return notes
     }
@@ -113,13 +119,13 @@ object Transcriber {
             for (f in amp.indices) column[f] = amp[f][k]
             column.sort()
             // уровень шума клавиши — то, что звучит даже в самые тихие моменты
-            val noise = min(column[column.size / 10] * 1.5f, gmax * 0.1f)
+            val noise = min(column[column.size / 10] * 3f, gmax * 0.1f)
             for (f in amp.indices) amp[f][k] = max(0f, amp[f][k] - noise)
         }
         for (a in amp) {
             var top = 0f
             for (v in a) top = max(top, v)
-            val gate = max(top * 0.03f, gmax * 0.008f)
+            val gate = max(top * 0.08f, gmax * 0.008f)
             for (k in a.indices) if (a[k] < gate) a[k] = 0f
         }
     }
