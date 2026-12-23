@@ -10,15 +10,15 @@ object Transcriber {
     private const val N = 4096
     private const val LOW = 21       // A0
     private const val HIGH = 108     // C8
-    private const val MAX_KEYS = 26  // клавиш одновременно
+    private const val MAX_KEYS = 40  // клавиш одновременно
 
     fun transcribe(x: FloatArray, sr: Int, onProgress: (Int) -> Unit): List<Note> {
         if (x.isEmpty()) return emptyList()
-        val hop = (sr * 0.045).toInt()
+        val hop = (sr * 0.018).toInt()
         val nFrames = (x.size + hop - 1) / hop
         val keys = HIGH - LOW + 1
         // низким нотам нужно длинное окно, высоким — короткое, иначе слова смазываются
-        val sizes = intArrayOf(N, N / 2, N / 4)
+        val sizes = intArrayOf(N / 2, N / 4, N / 8)
         val wins = sizes.map { n -> DoubleArray(n) { 0.5 - 0.5 * cos(2.0 * PI * it / n) } }
         val res = sizes.map { DoubleArray(it) }
         val ims = sizes.map { DoubleArray(it) }
@@ -54,7 +54,8 @@ object Transcriber {
                 for (b in max(1, lo)..min(n / 2 - 1, hi)) {
                     best = max(best, hypot(res[s][b], ims[s][b]))
                 }
-                a[k] = (best * 4.0 / n).toFloat() // амплитуда синуса
+                // частоты согласных и формант усиливаем, чтобы слова читались отчётливо
+                a[k] = (best * 4.0 / n * (f0 / 1000.0).coerceIn(0.25, 4.0).pow(0.6)).toFloat()
                 if (a[k] > gmax) gmax = a[k]
             }
             val p = ((f + 1) * 100L / nFrames).toInt()
@@ -62,6 +63,8 @@ object Transcriber {
         }
         if (gmax < 1e-3f) return emptyList()
         denoise(amp, gmax)
+        gmax = amp.maxOf { a -> a.max() }
+        if (gmax <= 0f) return emptyList()
 
         val floor = gmax * 0.008f
         val notes = ArrayList<Note>()
@@ -88,7 +91,7 @@ object Transcriber {
             for (k in 0 until keys) {
                 if (startF[k] >= 0) {
                     // клавиша ударяется заново, если звук стал громче или заметно изменился
-                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 6)
+                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 12)
                     if (!on[k] || again) close(k, f)
                 }
                 if (on[k] && startF[k] < 0) { startF[k] = f; peak[k] = a[k] }
@@ -97,7 +100,7 @@ object Transcriber {
         }
         for (k in 0 until keys) if (startF[k] >= 0) close(k, nFrames)
         // одиночные тихие «чирики» — это помехи, а не музыка
-        notes.removeAll { it.endSec - it.startSec < 0.06 && it.velocity < 30 }
+        notes.removeAll { it.endSec - it.startSec < 0.025 && it.velocity < 30 }
         notes.sortBy { it.startSec }
         return notes
     }

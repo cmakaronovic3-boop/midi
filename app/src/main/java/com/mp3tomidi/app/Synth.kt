@@ -41,7 +41,7 @@ object Synth {
         val end = notes.maxOfOrNull { it.endSec } ?: 0.0
         val buf = FloatArray(((end + 0.3) * sr).toInt())
         // одинаковые нарастание и спад: повторные удары переходят друг в друга без треска
-        val attack = (sr * 0.012).toInt()
+        val attack = (sr * 0.0063).toInt()
         val release = attack
         var lastP = -1
         for ((idx, note) in notes.withIndex()) {
@@ -50,8 +50,8 @@ object Synth {
             val from = (note.startSec * sr).toInt()
             val hold = ((note.endSec - note.startSec) * sr).toInt()
             val len = min(hold + release, buf.size - from)
-            // тихие обертоны дают тембр пианино и почти не портят «слова»
-            for ((h, gain) in doubleArrayOf(1.0, 0.12, 0.04).withIndex()) {
+            // без лишних обертонов: они смазывают слова
+            for ((h, gain) in doubleArrayOf(1.0).withIndex()) {
                 val fr = f0 * (h + 1)
                 if (fr >= sr / 2) break
                 val w = 2 * PI * fr / sr
