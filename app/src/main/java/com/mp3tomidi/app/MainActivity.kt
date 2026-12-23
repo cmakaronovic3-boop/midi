@@ -20,7 +20,6 @@ class MainActivity : Activity() {
 
     private val REQ_PICK = 1
     private val REQ_SAVE = 2
-    private val REQ_SAVE_WAV = 3
 
     private lateinit var status: TextView
     private lateinit var progress: ProgressBar
@@ -33,7 +32,6 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var page: LinearLayout
     private lateinit var frame: android.widget.FrameLayout
-    private lateinit var wavBtn: Button
     private lateinit var seek: SeekBar
     private lateinit var time: TextView
     private var stopWatch: (() -> Unit)? = null
@@ -69,7 +67,7 @@ class MainActivity : Activity() {
         setText(status, Player.status)
         progress.visibility = if (Player.busy) View.VISIBLE else View.INVISIBLE
         progress.progress = Player.progress
-        for (v in listOf(roll, fullBtn, seek, time, wavBtn, saveBtn)) v.visibility = if (p != null) View.VISIBLE else View.GONE
+        for (v in listOf(roll, fullBtn, seek, time, saveBtn)) v.visibility = if (p != null) View.VISIBLE else View.GONE
         if (shown !== Player.notes) { shown = Player.notes; roll.setNotes(Player.notes) }
         if (roll.player !== p) roll.player = p
         if (p != null) {
@@ -140,8 +138,6 @@ class MainActivity : Activity() {
         time = label(18f, Color.WHITE)
         add(time, -2, 0)
 
-        wavBtn = Ui.button(this, "Скачать звук (WAV)") { askSaveWav() }
-        add(wavBtn, dp(56), 12)
         saveBtn = Ui.button(this, "Скачать MIDI") { askSave() }
         add(saveBtn, dp(56), 12)
         pickBtn = Ui.button(this, "Выбрать аудиофайл") { pickFile() }
@@ -220,7 +216,7 @@ class MainActivity : Activity() {
         val canPick = online && !Player.busy
         pickBtn.isEnabled = canPick
         pickBtn.alpha = if (canPick) 1f else 0.4f
-        for (b in listOf<View>(saveBtn, wavBtn, roll)) {
+        for (b in listOf<View>(saveBtn, roll)) {
             b.isEnabled = online
             b.alpha = if (online) 1f else 0.4f
         }
@@ -242,9 +238,6 @@ class MainActivity : Activity() {
     private fun togglePlay() = Player.toggle(this)
 
     private fun askSave() = open(Intent.ACTION_CREATE_DOCUMENT, "audio/midi", Player.midiName, REQ_SAVE)
-
-    private fun askSaveWav() =
-        open(Intent.ACTION_CREATE_DOCUMENT, "audio/wav", Player.midiName.removeSuffix(".mid") + " (пианино).wav", REQ_SAVE_WAV)
 
     private fun displayName(uri: Uri): String {
         try {
@@ -270,8 +263,7 @@ class MainActivity : Activity() {
         Player.status = try {
             val os = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("не удалось открыть файл")
             os.use { o ->
-                if (requestCode == REQ_SAVE_WAV) Player.wav(this).inputStream().use { it.copyTo(o) }
-                else o.write(Player.midiBytes ?: throw IllegalStateException("сначала сконвертируй файл заново"))
+                o.write(Player.midiBytes ?: throw IllegalStateException("сначала сконвертируй файл заново"))
             }
             "Сохранено"
         } catch (t: Throwable) {

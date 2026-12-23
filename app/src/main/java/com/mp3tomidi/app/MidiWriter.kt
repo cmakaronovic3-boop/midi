@@ -11,11 +11,47 @@ object MidiWriter {
 
     private class Ev(val tick: Long, val on: Boolean, val midi: Int, val vel: Int)
 
+    private const val MIN_VELOCITY = 25
+    private const val MAX_VOICES = 10
+
+    private class Held(val midi: Int, val start: Double, var end: Double, val velocity: Int)
+
+    /** Облегчает MIDI, чтобы плееры не захлёбывались: склеивает дробные удары и ограничивает полифонию. */
+    private fun lighten(notes: List<Note>): List<Held> {
+        val merged = ArrayList<Held>()
+        val last = arrayOfNulls<Held>(128)
+        for (n in notes.sortedBy { it.startSec }) {
+            if (n.velocity < MIN_VELOCITY) continue
+            val p = last[n.midi]
+            if (p != null && n.startSec - p.end < 0.01 && n.velocity <= p.velocity * 1.25 && n.endSec - p.start <= 1.0) {
+                p.end = n.endSec
+                continue
+            }
+            val h = Held(n.midi, n.startSec, n.endSec, n.velocity)
+            merged.add(h)
+            last[n.midi] = h
+        }
+        val result = ArrayList<Held>()
+        val active = ArrayList<Held>()
+        for (h in merged) {
+            active.removeAll { it.end <= h.start }
+            if (active.size >= MAX_VOICES) {
+                val quiet = active.minByOrNull { it.velocity }!!
+                if (h.velocity <= quiet.velocity) continue
+                quiet.end = h.start
+                active.remove(quiet)
+            }
+            result.add(h)
+            active.add(h)
+        }
+        return result.filter { it.end > it.start }
+    }
+
     fun write(notes: List<Note>): ByteArray {
         val evs = ArrayList<Ev>()
-        for (n in notes) {
-            val on = Math.round(n.startSec * TICKS_PER_SEC)
-            var off = Math.round(n.endSec * TICKS_PER_SEC)
+        for (n in lighten(notes)) {
+            val on = Math.round(n.start * TICKS_PER_SEC)
+            var off = Math.round(n.end * TICKS_PER_SEC)
             if (off <= on) off = on + 1
             evs.add(Ev(on, true, n.midi, n.velocity))
             evs.add(Ev(off, false, n.midi, 0))
