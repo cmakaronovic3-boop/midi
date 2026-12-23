@@ -3,6 +3,9 @@ package com.mp3tomidi.app
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -50,11 +53,42 @@ class MainActivity : Activity() {
                 setText(time, "${clock(p.currentPosition)} / ${clock(p.duration)}")
             }
             setText(playBtn, if (p.isPlaying) "|| Пауза" else "> Слушать")
-            if (p.isPlaying) seek.postDelayed(this, 50)
+            if (p.isPlaying) seek.postDelayed(this, 50) else restoreVolume()
         }
     }
 
     private var dragging = false
+    private var enhancer: LoudnessEnhancer? = null
+    private var oldVolume = -1
+    private var raisedTo = -1
+
+    private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
+
+    private fun headphones() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+    }
+
+    /** На динамике поднимаем громкость на время игры. В наушниках не трогаем, чтобы не ударить по ушам. */
+    private fun raiseVolume() {
+        if (headphones()) return
+        val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val want = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 8 / 10
+        if (now == 0 || now >= want) return // выключенный звук не включаем
+        try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, want, 0)
+            oldVolume = now
+            raisedTo = want
+        } catch (_: SecurityException) {}
+    }
+
+    /** Возвращаем как было, если пользователь сам не менял громкость. */
+    private fun restoreVolume() {
+        if (oldVolume >= 0 && audio.getStreamVolume(AudioManager.STREAM_MUSIC) == raisedTo) {
+            try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, oldVolume, 0) } catch (_: SecurityException) {}
+        }
+        oldVolume = -1
+    }
 
     /** Перерисовываем только когда текст изменился. */
     private fun setText(v: TextView, s: String) {
@@ -186,6 +220,9 @@ class MainActivity : Activity() {
     private fun releasePlayer() {
         seek.removeCallbacks(ticker)
         roll.player = null
+        restoreVolume()
+        enhancer?.release()
+        enhancer = null
         player?.release()
         player = null
     }
@@ -194,6 +231,9 @@ class MainActivity : Activity() {
         val p = MediaPlayer()
         p.setDataSource(wav.absolutePath)
         p.prepare()
+        enhancer = try {
+            LoudnessEnhancer(p.audioSessionId).apply { setTargetGain(600); enabled = true }
+        } catch (_: Throwable) { null }
         p.setOnCompletionListener { seek.removeCallbacks(ticker); ticker.run() }
         player = p
         roll.player = p
@@ -203,7 +243,10 @@ class MainActivity : Activity() {
 
     private fun togglePlay() {
         val p = player ?: return
-        if (p.isPlaying) p.pause() else p.start()
+        if (p.isPlaying) p.pause() else {
+            raiseVolume()
+            p.start()
+        }
         roll.invalidate()
         seek.removeCallbacks(ticker)
         ticker.run()

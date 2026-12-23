@@ -7,6 +7,36 @@ import kotlin.math.*
 
 /** Рисует пианино по нотам и пишет WAV (моно, 16 бит). */
 object Synth {
+    /** Делает запись громкой: тихие места подтягивает, пики мягко ограничивает без треска. */
+    private fun boost(buf: FloatArray, sr: Int) {
+        val block = sr / 50 // 20 мс
+        val rms = FloatArray(buf.size / block + 1)
+        for (b in rms.indices) {
+            var e = 0.0
+            val from = b * block
+            val to = min(buf.size, from + block)
+            for (i in from until to) e += buf[i] * buf[i]
+            rms[b] = sqrt(e / max(1, to - from)).toFloat()
+        }
+        var top = 1e-6f
+        for (r in rms) top = max(top, r)
+        var gain = 0.45f / top
+        val gains = FloatArray(rms.size + 1)
+        for (b in rms.indices) {
+            // тишину усиливаем не больше чем в 6 раз сильнее самого громкого места, чтобы не поднять шум
+            val want = 0.45f / max(rms[b], top / 6f)
+            gain += (want - gain) * (if (want < gain) 0.6f else 0.08f)
+            gains[b] = gain
+        }
+        gains[rms.size] = gain
+        for (i in buf.indices) {
+            val b = i / block
+            val t = (i % block).toFloat() / block
+            val g = gains[b] + (gains[b + 1] - gains[b]) * t
+            buf[i] = tanh(buf[i] * g * 1.3f) * 0.98f
+        }
+    }
+
     fun writeWav(notes: List<Note>, sr: Int, out: OutputStream, onProgress: (Int) -> Unit) {
         val end = notes.maxOfOrNull { it.endSec } ?: 0.0
         val buf = FloatArray(((end + 0.3) * sr).toInt())
@@ -45,9 +75,8 @@ object Synth {
             val p = ((idx + 1) * 100L / notes.size).toInt()
             if (p != lastP) { lastP = p; onProgress(p) }
         }
-        var peak = 1e-6f
-        for (s in buf) peak = max(peak, abs(s))
-        val k = 0.95f * 32767f / peak
+        boost(buf, sr)
+        val k = 32767f
 
         val head = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         head.put("RIFF".toByteArray()).putInt(36 + buf.size * 2).put("WAVEfmt ".toByteArray())
