@@ -10,15 +10,7 @@ object Transcriber {
     private const val N = 4096
     private const val LOW = 21       // A0
     private const val HIGH = 108     // C8
-    private const val MAX_KEYS = 6  // клавиш одновременно
-
-    private val OVERTONES = intArrayOf(12, 19, 24, 28, 31, 34, 36) // гармоники 2..8 в полутонах
-
-    /** Громкость клавиши без подъёма высоких частот. */
-    private fun raw(a: FloatArray, k: Int): Float {
-        val f0 = 440.0 * 2.0.pow((LOW + k - 69) / 12.0)
-        return (a[k] / (f0 / 1000.0).coerceIn(0.25, 4.0).pow(0.6)).toFloat()
-    }
+    private const val MAX_KEYS = 14  // клавиш одновременно
 
     fun transcribe(x: FloatArray, sr: Int, onProgress: (Int) -> Unit): List<Note> {
         if (x.isEmpty()) return emptyList()
@@ -74,7 +66,7 @@ object Transcriber {
         gmax = amp.maxOf { a -> a.max() }
         if (gmax <= 0f) return emptyList()
 
-        val floor = gmax * 0.14f
+        val floor = gmax * 0.04f
         val notes = ArrayList<Note>()
         val startF = IntArray(keys) { -1 }
         val peak = FloatArray(keys)
@@ -89,23 +81,17 @@ object Transcriber {
 
         for (f in 0 until nFrames) {
             val a = amp[f]
-            val peaks = (0 until keys).filter { k ->
+            val order = (0 until keys).filter { k ->
                 a[k] > floor &&
                     // соседние клавиши — «протечка» спектра, берём только вершину
                     (k == 0 || a[k] >= a[k - 1]) && (k == keys - 1 || a[k] >= a[k + 1])
-            }
+            }.sortedByDescending { a[it] }.take(MAX_KEYS)
             on.fill(false)
-            var count = 0
-            for (k in peaks.sortedByDescending { a[it] }) {
-                if (count >= MAX_KEYS) break
-                // обертон более сильной нижней ноты отдельной клавишей не играем: синтезатор добавляет его сам
-                val overtone = OVERTONES.any { d -> k - d in peaks && raw(a, k - d) >= raw(a, k) * 0.6f }
-                if (!overtone) { on[k] = true; count++ }
-            }
+            for (k in order) on[k] = true
             for (k in 0 until keys) {
                 if (startF[k] >= 0) {
                     // клавиша ударяется заново, если звук стал громче или заметно изменился
-                    val again = on[k] && (a[k] > prev[k] * 1.8f || f - startF[k] >= 12)
+                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 6)
                     if (!on[k] || again) close(k, f)
                 }
                 if (on[k] && startF[k] < 0) { startF[k] = f; peak[k] = a[k] }
@@ -116,7 +102,7 @@ object Transcriber {
         // одиночные тихие «чирики» — это помехи, а не музыка
         val byKey = notes.groupBy { it.midi }
         notes.removeAll { n ->
-            n.endSec - n.startSec <= 0.05 && n.velocity < 80 &&
+            n.endSec - n.startSec <= 0.05 && n.velocity < 50 &&
                 byKey.getValue(n.midi).none { o ->
                     o !== n && (abs(o.startSec - n.endSec) < 0.05 || abs(n.startSec - o.endSec) < 0.05)
                 }
@@ -139,7 +125,7 @@ object Transcriber {
         for (a in amp) {
             var top = 0f
             for (v in a) top = max(top, v)
-            val gate = max(top * 0.2f, gmax * 0.008f)
+            val gate = max(top * 0.08f, gmax * 0.008f)
             for (k in a.indices) if (a[k] < gate) a[k] = 0f
         }
     }
