@@ -7,75 +7,130 @@ import kotlin.math.*
 
 /** Рисует пианино по нотам и пишет WAV (моно, 16 бит). */
 object Synth {
-    /** Делает запись громкой: тихие места подтягивает, пики мягко ограничивает без треска. */
-    private fun boost(buf: FloatArray, sr: Int) {
-        val block = sr / 50 // 20 мс
-        val rms = FloatArray(buf.size / block + 1)
-        for (b in rms.indices) {
+    // Тембр подобран по звуку эталонного видео (запись экрана 2026-12-23, 19 с):
+    // амплитуды 16 гармоник для пяти регистров. Это приближение, не сэмплы того пианино.
+    private val REGISTER_TOP = intArrayOf(48, 60, 72, 84)
+    private val REGISTER_GAIN = doubleArrayOf(1.36, 1.34, 1.0, 0.68, 0.38)
+    private val TIMBRE = arrayOf(
+        doubleArrayOf(0.251, 0.486, 0.257, 0.238, 0.219, 0.323, 0.182, 0.092, 0.170, 0.289, 0.314, 0.037, 0.280, 0.279, 0.125, 0.0),
+        doubleArrayOf(0.656, 0.679, 0.152, 0.114, 0.103, 0.023, 0.177, 0.020, 0.099, 0.089, 0.076, 0.005, 0.058, 0.039, 0.039, 0.007),
+        doubleArrayOf(0.622, 0.716, 0.216, 0.119, 0.130, 0.073, 0.122, 0.010, 0.042, 0.030, 0.022, 0.005, 0.011, 0.006, 0.002, 0.0),
+        doubleArrayOf(0.965, 0.233, 0.117, 0.033, 0.020, 0.008, 0.005, 0.0, 0.003, 0.001, 0.001, 0.0, 0.001),
+        doubleArrayOf(0.998, 0.055, 0.006, 0.0, 0.0, 0.0, 0.001)
+    )
+    private const val ATTACK_SEC = 0.006
+    private const val RELEASE_TAU_SEC = 0.25 // затухание после отпускания клавиши
+    private const val TAIL_SEC = 1.3
+
+    /** Все удары одной клавиши: огибающие складываются, гармоники идут с общей фазой. */
+    private fun renderKey(midi: Int, notes: List<Note>, sr: Int, buf: FloatArray) {
+        var reg = 0
+        while (reg < REGISTER_TOP.size && midi >= REGISTER_TOP[reg]) reg++
+        val f0 = 440.0 * 2.0.pow((midi - 69) / 12.0)
+        val table = TIMBRE[reg]
+        val hs = table.indices.filter { table[it] >= 0.01 && f0 * (it + 1) < sr / 2 }.toIntArray()
+        val n = hs.size
+        if (n == 0) return
+        val w = DoubleArray(n) { 2 * PI * f0 * (hs[it] + 1) / sr }
+        val c = DoubleArray(n) { 2 * cos(w[it]) }
+        val gain = DoubleArray(n) { table[hs[it]] * REGISTER_GAIN[reg] }
+        val y1 = DoubleArray(n)
+        val y2 = DoubleArray(n)
+        val attack = max(1, (sr * ATTACK_SEC).toInt())
+        val fall = exp(-1.0 / (RELEASE_TAU_SEC * sr))
+        var next = 0
+        var held = -1 // номер звучащей ноты
+        var from = 0
+        var to = 0
+        var v = 0.0
+        var tail = 0.0
+        var i = 0
+        var running = false
+        while (i < buf.size) {
+            if (held >= 0 && i >= to) {
+                tail += v * min(1.0, (to - from).toDouble() / attack)
+                held = -1
+            }
+            if (held < 0 && next < notes.size && i >= (notes[next].startSec * sr).toInt()) {
+                val note = notes[next]
+                held = next++
+                from = i
+                to = max(i + 1, (note.endSec * sr).toInt())
+                v = (note.velocity / 127.0).pow(2)
+            }
+            if (held < 0 && tail < 1e-5) {
+                tail = 0.0
+                running = false
+                if (next >= notes.size) break
+                i = max(i + 1, (notes[next].startSec * sr).toInt())
+                continue
+            }
+            if (!running) {
+                for (j in 0 until n) {
+                    val phase = 0.7 * hs[j] * hs[j]
+                    y1[j] = sin(w[j] * (i - 1) + phase)
+                    y2[j] = sin(w[j] * (i - 2) + phase)
+                }
+                running = true
+            }
+            var env = tail
+            if (held >= 0) env += v * min(1.0, (i - from).toDouble() / attack)
+            var sum = 0.0
+            for (j in 0 until n) {
+                val y = c[j] * y1[j] - y2[j]
+                y2[j] = y1[j]
+                y1[j] = y
+                sum += y * gain[j]
+            }
+            buf[i] += (sum * env).toFloat()
+            tail *= fall
+            i++
+        }
+    }
+
+    /** Только громкость: общее усиление и мягкий лимитер пиков. Тембр не меняется. */
+    private fun loudness(buf: FloatArray, sr: Int) {
+        val block = max(1, sr / 200) // 5 мс
+        val count = (buf.size + block - 1) / block
+        val peak = FloatArray(count)
+        val rms = FloatArray(count)
+        for (b in 0 until count) {
+            val start = b * block
+            val end = min(buf.size, start + block)
             var e = 0.0
-            val from = b * block
-            val to = min(buf.size, from + block)
-            for (i in from until to) e += buf[i] * buf[i]
-            rms[b] = sqrt(e / max(1, to - from)).toFloat()
+            for (i in start until end) {
+                peak[b] = max(peak[b], abs(buf[i]))
+                e += buf[i] * buf[i]
+            }
+            rms[b] = sqrt(e / (end - start)).toFloat()
         }
-        var top = 1e-6f
-        for (r in rms) top = max(top, r)
-        var gain = 0.45f / top
-        val gains = FloatArray(rms.size + 1)
-        for (b in rms.indices) {
-            // тишину усиливаем не больше чем в 6 раз сильнее самого громкого места, чтобы не поднять шум
-            val want = 0.45f / max(rms[b], top / 6f)
-            gain += (want - gain) * (if (want < gain) 0.6f else 0.08f)
-            gains[b] = gain
-        }
-        gains[rms.size] = gain
+        rms.sort()
+        val loud = rms[(count * 95L / 100).toInt().coerceAtMost(count - 1)]
+        if (loud <= 0f) return
+        val base = 0.3f / loud
+        val safe = FloatArray(count) { if (peak[it] > 0f) min(base, 0.97f / peak[it]) else base }
+        // усиление на границах блоков не выше безопасного для обоих соседей
+        val g = FloatArray(count + 1) { min(safe[max(0, it - 1)], safe[min(count - 1, it)]) }
+        val up = 1.03f
+        for (b in 1..count) g[b] = min(g[b], g[b - 1] * up)
+        for (b in count - 1 downTo 0) g[b] = min(g[b], g[b + 1] * 1.15f)
         for (i in buf.indices) {
             val b = i / block
             val t = (i % block).toFloat() / block
-            val g = gains[b] + (gains[b + 1] - gains[b]) * t
-            buf[i] = tanh(buf[i] * g * 1.3f) * 0.98f
+            buf[i] *= g[b] + (g[b + 1] - g[b]) * t
         }
     }
 
     fun writeWav(notes: List<Note>, sr: Int, out: OutputStream, onProgress: (Int) -> Unit) {
         val end = notes.maxOfOrNull { it.endSec } ?: 0.0
-        val buf = FloatArray(((end + 0.3) * sr).toInt())
-        // одинаковые нарастание и спад: повторные удары переходят друг в друга без треска
-        val attack = (sr * 0.0063).toInt()
-        val release = attack
-        var lastP = -1
-        for ((idx, note) in notes.withIndex()) {
-            val f0 = 440.0 * 2.0.pow((note.midi - 69) / 12.0)
-            val v = (note.velocity / 127.0).pow(2)
-            val from = (note.startSec * sr).toInt()
-            val hold = ((note.endSec - note.startSec) * sr).toInt()
-            val len = min(hold + release, buf.size - from)
-            // без лишних обертонов: они смазывают слова
-            for ((h, gain) in doubleArrayOf(1.0).withIndex()) {
-                val fr = f0 * (h + 1)
-                if (fr >= sr / 2) break
-                val w = 2 * PI * fr / sr
-                val c = 2 * cos(w)
-                // фаза привязана ко времени, поэтому повторные удары не щёлкают
-                var y1 = sin(w * (from - 1))
-                var y2 = sin(w * (from - 2))
-                var env = v * gain
-                val decay = exp(-(2.0 + h * 2.0) / sr)
-                for (i in 0 until len) {
-                    val y = c * y1 - y2
-                    y2 = y1
-                    y1 = y
-                    var g = env
-                    if (i < attack) g *= i.toDouble() / attack
-                    if (i > hold) g *= 1.0 - (i - hold).toDouble() / release
-                    buf[from + i] += (y * g).toFloat()
-                    env *= decay
-                }
-            }
-            val p = ((idx + 1) * 100L / notes.size).toInt()
-            if (p != lastP) { lastP = p; onProgress(p) }
+        val buf = FloatArray(((end + TAIL_SEC) * sr).toInt())
+        val keys = notes.groupBy { it.midi }
+        var done = 0
+        for ((midi, list) in keys) {
+            renderKey(midi, list.sortedBy { it.startSec }, sr, buf)
+            onProgress(++done * 100 / keys.size)
         }
-        boost(buf, sr)
+        loudness(buf, sr)
         val k = 32767f
 
         val head = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

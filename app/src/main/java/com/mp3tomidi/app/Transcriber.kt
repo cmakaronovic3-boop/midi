@@ -3,18 +3,18 @@ package com.mp3tomidi.app
 import kotlin.math.*
 
 /**
- * «Говорящее пианино»: каждые ~45 мс спектр раскладывается по всем 88 клавишам,
+ * «Говорящее пианино»: каждые 1/24 с (как сетка нот в эталонном видео) спектр раскладывается по всем 88 клавишам,
  * громкость клавиши повторяет громкость этой частоты. Поэтому слышны и мелодия, и голос.
  */
 object Transcriber {
     private const val N = 4096
     private const val LOW = 21       // A0
     private const val HIGH = 108     // C8
-    private const val MAX_KEYS = 40  // клавиш одновременно
+    private const val MAX_KEYS = 14  // клавиш одновременно
 
     fun transcribe(x: FloatArray, sr: Int, onProgress: (Int) -> Unit): List<Note> {
         if (x.isEmpty()) return emptyList()
-        val hop = (sr * 0.018).toInt()
+        val hop = (sr / 24.0).roundToInt()
         val nFrames = (x.size + hop - 1) / hop
         val keys = HIGH - LOW + 1
         // низким нотам нужно длинное окно, высоким — короткое, иначе слова смазываются
@@ -66,7 +66,7 @@ object Transcriber {
         gmax = amp.maxOf { a -> a.max() }
         if (gmax <= 0f) return emptyList()
 
-        val floor = gmax * 0.008f
+        val floor = gmax * 0.02f
         val notes = ArrayList<Note>()
         val startF = IntArray(keys) { -1 }
         val peak = FloatArray(keys)
@@ -91,7 +91,7 @@ object Transcriber {
             for (k in 0 until keys) {
                 if (startF[k] >= 0) {
                     // клавиша ударяется заново, если звук стал громче или заметно изменился
-                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 12)
+                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 6)
                     if (!on[k] || again) close(k, f)
                 }
                 if (on[k] && startF[k] < 0) { startF[k] = f; peak[k] = a[k] }
@@ -100,7 +100,7 @@ object Transcriber {
         }
         for (k in 0 until keys) if (startF[k] >= 0) close(k, nFrames)
         // одиночные тихие «чирики» — это помехи, а не музыка
-        notes.removeAll { it.endSec - it.startSec < 0.025 && it.velocity < 30 }
+        notes.removeAll { it.endSec - it.startSec < 0.05 && it.velocity < 30 }
         notes.sortBy { it.startSec }
         return notes
     }
