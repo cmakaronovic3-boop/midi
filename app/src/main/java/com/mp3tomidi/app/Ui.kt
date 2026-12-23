@@ -11,6 +11,12 @@ import android.widget.EditText
 object Ui {
     fun dp(ctx: Context, v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
 
+    private var cached: Typeface? = null
+
+    /** Точечный шрифт для всех букв, цифр и символов. */
+    fun dots(ctx: Context): Typeface =
+        cached ?: Typeface.createFromAsset(ctx.assets, "dots.ttf").also { cached = it }
+
     private fun frame(ctx: Context) = GradientDrawable().apply {
         setColor(Color.BLACK)
         setStroke(dp(ctx, 2), Color.WHITE)
@@ -22,8 +28,8 @@ object Ui {
             text = label
             isAllCaps = false
             setTextColor(Color.WHITE)
-            typeface = Typeface.MONOSPACE
-            textSize = 16f
+            typeface = dots(ctx)
+            textSize = 22f
             background = frame(ctx)
             setOnClickListener { onClick() }
         }
@@ -34,8 +40,8 @@ object Ui {
             hint = hintText
             setHintTextColor(Color.GRAY)
             setTextColor(Color.WHITE)
-            typeface = Typeface.MONOSPACE
-            textSize = 16f
+            typeface = dots(ctx)
+            textSize = 22f
             background = frame(ctx)
             setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12))
             inputType = if (password) {

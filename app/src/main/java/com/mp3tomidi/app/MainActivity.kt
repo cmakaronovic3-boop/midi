@@ -3,7 +3,7 @@ package com.mp3tomidi.app
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -11,13 +11,17 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.io.File
 
 class MainActivity : Activity() {
 
     private val REQ_PICK = 1
     private val REQ_SAVE = 2
+    private val REQ_SAVE_WAV = 3
 
     private lateinit var status: TextView
     private lateinit var progress: ProgressBar
@@ -30,6 +34,33 @@ class MainActivity : Activity() {
     @Volatile private var busy = false
     private var midiBytes: ByteArray? = null
     private var midiName = "output.mid"
+
+    private lateinit var playBtn: Button
+    private lateinit var wavBtn: Button
+    private lateinit var seek: SeekBar
+    private lateinit var time: TextView
+    private var player: MediaPlayer? = null
+    private val wav by lazy { File(cacheDir, "piano.wav") }
+    private val ticker = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            if (!dragging) {
+                seek.progress = p.currentPosition
+                setText(time, "${clock(p.currentPosition)} / ${clock(p.duration)}")
+            }
+            setText(playBtn, if (p.isPlaying) "|| Пауза" else "> Слушать")
+            if (p.isPlaying) seek.postDelayed(this, 50)
+        }
+    }
+
+    private var dragging = false
+
+    /** Перерисовываем только когда текст изменился. */
+    private fun setText(v: TextView, s: String) {
+        if (v.text.toString() != s) v.text = s
+    }
+
+    private fun clock(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
     private fun dp(v: Int) = Ui.dp(this, v)
 
@@ -46,15 +77,15 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "MP3 → MIDI"
             setTextColor(Color.WHITE)
-            textSize = 30f
-            typeface = Typeface.MONOSPACE
+            textSize = 44f
+            typeface = Ui.dots(this@MainActivity)
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
 
         offline = TextView(this).apply {
             setTextColor(Color.parseColor("#FF6B6B"))
-            textSize = 14f
-            typeface = Typeface.MONOSPACE
+            textSize = 19f
+            typeface = Ui.dots(this@MainActivity)
             gravity = Gravity.CENTER
             text = Net.OFFLINE_MSG
             visibility = View.GONE
@@ -75,18 +106,52 @@ class MainActivity : Activity() {
 
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.MONOSPACE
+            textSize = 20f
+            typeface = Ui.dots(this@MainActivity)
             gravity = Gravity.CENTER
             text = "Выбери MP3 (до 10 минут)"
         }
         root.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
-        saveBtn = Ui.button(this, "Сохранить MIDI") { askSave() }
-        saveBtn.visibility = View.GONE
-        root.addView(saveBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(24) })
+        playBtn = Ui.button(this, "> Слушать") { togglePlay() }
+        root.addView(playBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(24) })
 
-        setContentView(root)
+        seek = SeekBar(this).apply {
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) {
+                    if (fromUser) time.text = "${clock(v)} / ${clock(s.max)}"
+                }
+                override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    dragging = false
+                    player?.seekTo(s.progress) // одна перемотка, когда палец отпущен
+                }
+            })
+        }
+        root.addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+        time = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Ui.dots(this@MainActivity)
+            gravity = Gravity.CENTER
+        }
+        root.addView(time, LinearLayout.LayoutParams(-1, -2))
+
+        wavBtn = Ui.button(this, "Скачать звук (WAV)") { askSaveWav() }
+        root.addView(wavBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(16) })
+
+        saveBtn = Ui.button(this, "Скачать MIDI") { askSave() }
+        root.addView(saveBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(16) })
+        showResult(false)
+
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isFillViewport = true
+            addView(root)
+        })
         applyNet()
     }
 
@@ -100,6 +165,50 @@ class MainActivity : Activity() {
         super.onPause()
         stopWatch?.invoke()
         stopWatch = null
+        player?.let { if (it.isPlaying) it.pause() }
+        ticker.run()
+    }
+
+    override fun onDestroy() {
+        releasePlayer()
+        super.onDestroy()
+    }
+
+    private fun showResult(show: Boolean) {
+        for (v in listOf(playBtn, seek, time, wavBtn, saveBtn)) v.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun releasePlayer() {
+        seek.removeCallbacks(ticker)
+        player?.release()
+        player = null
+    }
+
+    private fun preparePlayer() {
+        val p = MediaPlayer()
+        p.setDataSource(wav.absolutePath)
+        p.prepare()
+        p.setOnCompletionListener { seek.removeCallbacks(ticker); ticker.run() }
+        player = p
+        seek.max = p.duration
+        ticker.run()
+    }
+
+    private fun togglePlay() {
+        val p = player ?: return
+        if (p.isPlaying) p.pause() else p.start()
+        seek.removeCallbacks(ticker)
+        ticker.run()
+    }
+
+    private fun askSaveWav() {
+        if (player == null) return
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/wav"
+            putExtra(Intent.EXTRA_TITLE, midiName.removeSuffix(".mid") + " (пианино).wav")
+        }
+        startActivityForResult(i, REQ_SAVE_WAV)
     }
 
     /** Без интернета все действия заблокированы. */
@@ -109,8 +218,10 @@ class MainActivity : Activity() {
         val canPick = online && !busy
         pickBtn.isEnabled = canPick
         pickBtn.alpha = if (canPick) 1f else 0.4f
-        saveBtn.isEnabled = online
-        saveBtn.alpha = if (online) 1f else 0.4f
+        for (b in listOf(saveBtn, wavBtn, playBtn)) {
+            b.isEnabled = online
+            b.alpha = if (online) 1f else 0.4f
+        }
     }
 
     private fun setRunning(running: Boolean) {
@@ -152,26 +263,30 @@ class MainActivity : Activity() {
         if (!Net.isOnline(this)) { applyNet(); status.text = Net.OFFLINE_MSG; return }
         setRunning(true)
         midiBytes = null
-        saveBtn.visibility = View.GONE
+        releasePlayer()
+        showResult(false)
         val name = displayName(uri)
         status.text = "Конвертирую: $name"
 
         Thread {
             try {
-                val dec = AudioDecoder.decode(applicationContext, uri) { p -> postProgress(p * 40 / 100) }
-                val notes = Transcriber.transcribe(dec.samples, dec.sampleRate) { p -> postProgress(40 + p * 60 / 100) }
+                val dec = AudioDecoder.decode(applicationContext, uri) { p -> postProgress(p * 30 / 100) }
+                val notes = Transcriber.transcribe(dec.samples, dec.sampleRate) { p -> postProgress(30 + p * 40 / 100) }
                 if (notes.isEmpty()) {
                     throw IllegalStateException("Ноты не найдены: в файле тишина или только шум")
                 }
                 val bytes = MidiWriter.write(notes)
+                wav.outputStream().buffered().use { os ->
+                    Synth.writeWav(notes, dec.sampleRate, os) { p -> postProgress(70 + p * 30 / 100) }
+                }
                 val base = name.substringBeforeLast('.', name)
                 runOnUiThread {
                     setRunning(false)
                     midiBytes = bytes
                     midiName = "$base.mid"
                     status.text = "Готово: ${notes.size} нот"
-                    saveBtn.visibility = View.VISIBLE
-                    askSave()
+                    showResult(true)
+                    preparePlayer()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -200,6 +315,14 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         when (requestCode) {
             REQ_PICK -> startConversion(uri)
+            REQ_SAVE_WAV -> try {
+                val os = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("не удалось открыть файл")
+                os.use { o -> wav.inputStream().use { it.copyTo(o) } }
+                status.text = "Звук сохранён"
+            } catch (t: Throwable) {
+                status.text = "Ошибка сохранения: " + (t.message ?: "")
+            }
             REQ_SAVE -> {
                 val bytes = midiBytes ?: return
                 try {

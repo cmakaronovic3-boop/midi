@@ -1,155 +1,102 @@
 package com.mp3tomidi.app
 
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.math.*
 
 /**
- * Транскрипция аудио в ноты: FFT + суммирование гармоник, до 3 голосов в кадре.
+ * «Говорящее пианино»: каждые ~45 мс спектр раскладывается по всем 88 клавишам,
+ * громкость клавиши повторяет громкость этой частоты. Поэтому слышны и мелодия, и голос.
  */
 object Transcriber {
     private const val N = 4096
-    private const val HOP = 1024
-    private const val LOW = 40   // E2
-    private const val HIGH = 88  // E6
-    private const val MAX_VOICES = 3
-    private val HW = doubleArrayOf(1.0, 0.8, 0.6, 0.5, 0.4)
+    private const val LOW = 21       // A0
+    private const val HIGH = 108     // C8
+    private const val MAX_KEYS = 26  // клавиш одновременно
 
     fun transcribe(x: FloatArray, sr: Int, onProgress: (Int) -> Unit): List<Note> {
-        if (x.size < N) return emptyList()
-        val nFrames = (x.size - N) / HOP + 1
-        val win = DoubleArray(N) { 0.5 - 0.5 * cos(2.0 * PI * it / (N - 1)) }
-        val re = DoubleArray(N)
-        val im = DoubleArray(N)
-        val mag = DoubleArray(N / 2)
-        val nNotes = HIGH - LOW + 1
-        val freq = DoubleArray(nNotes) { 440.0 * 2.0.pow((LOW + it - 69) / 12.0) }
-        val sal = DoubleArray(nNotes)
-
-        val frameMidi = arrayOfNulls<IntArray>(nFrames)
-        val frameSal = arrayOfNulls<DoubleArray>(nFrames)
-        val rms = DoubleArray(nFrames)
-        var maxRms = 0.0
+        if (x.isEmpty()) return emptyList()
+        val hop = (sr * 0.045).toInt()
+        val nFrames = (x.size + hop - 1) / hop
+        val keys = HIGH - LOW + 1
+        // низким нотам нужно длинное окно, высоким — короткое, иначе слова смазываются
+        val sizes = intArrayOf(N, N / 2, N / 4)
+        val wins = sizes.map { n -> DoubleArray(n) { 0.5 - 0.5 * cos(2.0 * PI * it / n) } }
+        val res = sizes.map { DoubleArray(it) }
+        val ims = sizes.map { DoubleArray(it) }
+        val amp = Array(nFrames) { FloatArray(keys) }
+        var gmax = 0f
         var lastP = -1
 
         for (f in 0 until nFrames) {
-            val s = f * HOP
-            var e = 0.0
-            for (i in 0 until N) {
-                val v = x[s + i].toDouble()
-                e += v * v
-                re[i] = v * win[i]
-                im[i] = 0.0
-            }
-            rms[f] = sqrt(e / N)
-            if (rms[f] > maxRms) maxRms = rms[f]
-
-            if (rms[f] > 1e-4) {
+            val center = f * hop + hop / 2
+            for (s in sizes.indices) {
+                val n = sizes[s]
+                val re = res[s]
+                val im = ims[s]
+                for (i in 0 until n) {
+                    val p = center - n / 2 + i
+                    re[i] = if (p >= 0 && p < x.size) x[p] * wins[s][i] else 0.0
+                    im[i] = 0.0
+                }
                 fft(re, im)
-                for (k in 0 until N / 2) mag[k] = sqrt(sqrt(re[k] * re[k] + im[k] * im[k]))
-                computeSal(mag, freq, sr, sal)
-
-                val mids = ArrayList<Int>()
-                val sals = ArrayList<Double>()
-                var first = 0.0
-                for (v in 0 until MAX_VOICES) {
-                    var best = -1
-                    var bs = 0.0
-                    for (i in 0 until nNotes) {
-                        if (sal[i] > bs && mids.none { abs(it - (LOW + i)) <= 1 }) {
-                            bs = sal[i]; best = i
-                        }
-                    }
-                    if (best < 0) break
-                    if (v == 0) first = bs else if (bs < 0.4 * first) break
-                    mids.add(LOW + best)
-                    sals.add(bs)
-                    suppress(mag, freq[best], sr)
-                    computeSal(mag, freq, sr, sal)
+            }
+            val a = amp[f]
+            for (k in 0 until keys) {
+                val m = LOW + k
+                val s = if (m < 55) 0 else if (m < 79) 1 else 2
+                val n = sizes[s]
+                val f0 = 440.0 * 2.0.pow((m - 69) / 12.0)
+                val from = f0 * 2.0.pow(-1.0 / 24) * n / sr
+                val to = f0 * 2.0.pow(1.0 / 24) * n / sr
+                var lo = ceil(from).toInt()
+                var hi = floor(to).toInt()
+                if (hi < lo) { lo = from.roundToInt(); hi = lo }
+                var best = 0.0
+                for (b in max(1, lo)..min(n / 2 - 1, hi)) {
+                    best = max(best, hypot(res[s][b], ims[s][b]))
                 }
-                if (mids.isNotEmpty()) {
-                    frameMidi[f] = mids.toIntArray()
-                    frameSal[f] = sals.toDoubleArray()
-                }
+                a[k] = (best * 4.0 / n).toFloat() // амплитуда синуса
+                if (a[k] > gmax) gmax = a[k]
             }
             val p = ((f + 1) * 100L / nFrames).toInt()
             if (p != lastP) { lastP = p; onProgress(p) }
         }
+        if (gmax < 1e-3f) return emptyList()
 
-        val gate = 0.04 * maxRms
-        var gmax = 0.0
-        for (f in 0 until nFrames) {
-            val ss = frameSal[f]
-            if (ss != null && rms[f] >= gate && ss[0] > gmax) gmax = ss[0]
-        }
-        if (gmax <= 0.0) return emptyList()
-        val minSal = 0.12 * gmax
-
+        val floor = gmax * 0.008f
         val notes = ArrayList<Note>()
-        val start = IntArray(128) { -1 }
-        val last = IntArray(128) { -1 }
-        val peak = DoubleArray(128)
+        val startF = IntArray(keys) { -1 }
+        val peak = FloatArray(keys)
+        val prev = FloatArray(keys)
+        val on = BooleanArray(keys)
 
-        fun close(m: Int) {
-            val len = last[m] - start[m] + 1
-            if (len >= 2) {
-                val st = max(0.0, (start[m].toDouble() * HOP + N / 2 - HOP / 2) / sr)
-                val en = (last[m].toDouble() * HOP + N / 2 + HOP / 2) / sr
-                val vel = (35 + 85 * sqrt(minOf(1.0, peak[m] / gmax))).toInt().coerceIn(1, 127)
-                notes.add(Note(m, st, en, vel))
-            }
-            start[m] = -1
-            last[m] = -1
-            peak[m] = 0.0
+        fun close(k: Int, end: Int) {
+            val vel = (127 * sqrt(min(1f, peak[k] / gmax))).roundToInt().coerceIn(1, 127)
+            notes.add(Note(LOW + k, startF[k] * hop.toDouble() / sr, end * hop.toDouble() / sr, vel))
+            startF[k] = -1
         }
 
         for (f in 0 until nFrames) {
-            val ms = frameMidi[f]
-            val ss = frameSal[f]
-            if (ms != null && ss != null && rms[f] >= gate) {
-                for (j in ms.indices) {
-                    if (ss[j] < minSal) continue
-                    val m = ms[j]
-                    if (start[m] < 0) { start[m] = f; peak[m] = 0.0 }
-                    last[m] = f
-                    if (ss[j] > peak[m]) peak[m] = ss[j]
+            val a = amp[f]
+            val order = (0 until keys).filter { k ->
+                a[k] > floor &&
+                    // соседние клавиши — «протечка» спектра, берём только вершину
+                    (k == 0 || a[k] >= 0.7f * a[k - 1]) && (k == keys - 1 || a[k] >= 0.7f * a[k + 1])
+            }.sortedByDescending { a[it] }.take(MAX_KEYS)
+            on.fill(false)
+            for (k in order) on[k] = true
+            for (k in 0 until keys) {
+                if (startF[k] >= 0) {
+                    // клавиша ударяется заново, если звук стал громче или заметно изменился
+                    val again = on[k] && (a[k] > prev[k] * 1.2f || a[k] < prev[k] * 0.6f || f - startF[k] >= 6)
+                    if (!on[k] || again) close(k, f)
                 }
-            }
-            for (m in LOW..HIGH) {
-                if (start[m] >= 0 && f - last[m] > 1) close(m)
+                if (on[k] && startF[k] < 0) { startF[k] = f; peak[k] = a[k] }
+                prev[k] = a[k]
             }
         }
-        for (m in LOW..HIGH) if (start[m] >= 0) close(m)
-
+        for (k in 0 until keys) if (startF[k] >= 0) close(k, nFrames)
         notes.sortBy { it.startSec }
         return notes
-    }
-
-    private fun computeSal(mag: DoubleArray, freq: DoubleArray, sr: Int, out: DoubleArray) {
-        for (i in out.indices) {
-            var s = 0.0
-            for (h in 1..HW.size) {
-                val bin = freq[i] * h * N / sr
-                val k = (bin + 0.5).toInt()
-                if (k + 1 >= mag.size || k < 1) break
-                s += HW[h - 1] * max(mag[k - 1], max(mag[k], mag[k + 1]))
-            }
-            out[i] = s
-        }
-    }
-
-    private fun suppress(mag: DoubleArray, f0: Double, sr: Int) {
-        for (h in 1..8) {
-            val k = (f0 * h * N / sr + 0.5).toInt()
-            for (d in -1..1) {
-                val kk = k + d
-                if (kk >= 0 && kk < mag.size) mag[kk] = 0.0
-            }
-        }
     }
 
     private fun fft(re: DoubleArray, im: DoubleArray) {
