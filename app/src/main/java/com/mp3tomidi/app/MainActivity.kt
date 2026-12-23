@@ -164,7 +164,6 @@ class MainActivity : Activity() {
 
         saveBtn = Ui.button(this, "Скачать MIDI") { askSave() }
         root.addView(saveBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(16) })
-        showResult(false)
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Color.BLACK)
