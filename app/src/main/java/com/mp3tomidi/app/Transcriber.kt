@@ -61,6 +61,7 @@ object Transcriber {
             if (p != lastP) { lastP = p; onProgress(p) }
         }
         if (gmax < 1e-3f) return emptyList()
+        denoise(amp, gmax)
 
         val floor = gmax * 0.008f
         val notes = ArrayList<Note>()
@@ -95,8 +96,29 @@ object Transcriber {
             }
         }
         for (k in 0 until keys) if (startF[k] >= 0) close(k, nFrames)
+        // одиночные тихие «чирики» — это помехи, а не музыка
+        notes.removeAll { it.endSec - it.startSec < 0.06 && it.velocity < 30 }
         notes.sortBy { it.startSec }
         return notes
+    }
+
+    /** Убирает постоянный шум (шипение, гул) и слабый мусор в каждом кадре. */
+    private fun denoise(amp: Array<FloatArray>, gmax: Float) {
+        val keys = amp[0].size
+        val column = FloatArray(amp.size)
+        for (k in 0 until keys) {
+            for (f in amp.indices) column[f] = amp[f][k]
+            column.sort()
+            // уровень шума клавиши — то, что звучит даже в самые тихие моменты
+            val noise = min(column[column.size / 10] * 1.5f, gmax * 0.1f)
+            for (f in amp.indices) amp[f][k] = max(0f, amp[f][k] - noise)
+        }
+        for (a in amp) {
+            var top = 0f
+            for (v in a) top = max(top, v)
+            val gate = max(top * 0.03f, gmax * 0.008f)
+            for (k in a.indices) if (a[k] < gate) a[k] = 0f
+        }
     }
 
     private fun fft(re: DoubleArray, im: DoubleArray) {

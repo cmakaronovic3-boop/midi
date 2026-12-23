@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private var midiBytes: ByteArray? = null
     private var midiName = "output.mid"
 
+    private lateinit var roll: PianoRoll
     private lateinit var playBtn: Button
     private lateinit var wavBtn: Button
     private lateinit var seek: SeekBar
@@ -113,6 +114,9 @@ class MainActivity : Activity() {
         }
         root.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
+        roll = PianoRoll(this)
+        root.addView(roll, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(16) })
+
         playBtn = Ui.button(this, "> Слушать") { togglePlay() }
         root.addView(playBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(24) })
 
@@ -127,6 +131,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar) {
                     dragging = false
                     player?.seekTo(s.progress) // одна перемотка, когда палец отпущен
+                    roll.postDelayed({ roll.invalidate() }, 100)
                 }
             })
         }
@@ -175,11 +180,12 @@ class MainActivity : Activity() {
     }
 
     private fun showResult(show: Boolean) {
-        for (v in listOf(playBtn, seek, time, wavBtn, saveBtn)) v.visibility = if (show) View.VISIBLE else View.GONE
+        for (v in listOf(roll, playBtn, seek, time, wavBtn, saveBtn)) v.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun releasePlayer() {
         seek.removeCallbacks(ticker)
+        roll.player = null
         player?.release()
         player = null
     }
@@ -190,6 +196,7 @@ class MainActivity : Activity() {
         p.prepare()
         p.setOnCompletionListener { seek.removeCallbacks(ticker); ticker.run() }
         player = p
+        roll.player = p
         seek.max = p.duration
         ticker.run()
     }
@@ -197,6 +204,7 @@ class MainActivity : Activity() {
     private fun togglePlay() {
         val p = player ?: return
         if (p.isPlaying) p.pause() else p.start()
+        roll.invalidate()
         seek.removeCallbacks(ticker)
         ticker.run()
     }
@@ -285,6 +293,7 @@ class MainActivity : Activity() {
                     midiBytes = bytes
                     midiName = "$base.mid"
                     status.text = "Готово: ${notes.size} нот"
+                    roll.setNotes(notes)
                     showResult(true)
                     preparePlayer()
                 }
