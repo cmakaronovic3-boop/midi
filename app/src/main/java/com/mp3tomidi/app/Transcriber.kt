@@ -26,6 +26,28 @@ object Transcriber {
         var gmax = 0f
         var lastP = -1
 
+        // всё, что не зависит от кадра, считаем один раз
+        val stage = IntArray(keys)
+        val lows = IntArray(keys)
+        val highs = IntArray(keys)
+        val boost = DoubleArray(keys)
+        for (k in 0 until keys) {
+            val m = LOW + k
+            val s = if (m < 55) 0 else if (m < 79) 1 else 2
+            val n = sizes[s]
+            val f0 = 440.0 * 2.0.pow((m - 69) / 12.0)
+            val from = f0 * 2.0.pow(-1.0 / 24) * n / sr
+            val to = f0 * 2.0.pow(1.0 / 24) * n / sr
+            var lo = ceil(from).toInt()
+            var hi = floor(to).toInt()
+            if (hi < lo) { lo = from.roundToInt(); hi = lo }
+            stage[k] = s
+            lows[k] = max(1, lo)
+            highs[k] = min(n / 2 - 1, hi)
+            // частоты согласных и формант усиливаем, чтобы слова читались отчётливо
+            boost[k] = 4.0 / n * (f0 / 1000.0).coerceIn(0.25, 4.0).pow(0.6)
+        }
+
         for (f in 0 until nFrames) {
             val center = f * hop + hop / 2
             for (s in sizes.indices) {
@@ -41,21 +63,12 @@ object Transcriber {
             }
             val a = amp[f]
             for (k in 0 until keys) {
-                val m = LOW + k
-                val s = if (m < 55) 0 else if (m < 79) 1 else 2
-                val n = sizes[s]
-                val f0 = 440.0 * 2.0.pow((m - 69) / 12.0)
-                val from = f0 * 2.0.pow(-1.0 / 24) * n / sr
-                val to = f0 * 2.0.pow(1.0 / 24) * n / sr
-                var lo = ceil(from).toInt()
-                var hi = floor(to).toInt()
-                if (hi < lo) { lo = from.roundToInt(); hi = lo }
+                val re = res[stage[k]]
+                val im = ims[stage[k]]
                 var best = 0.0
-                for (b in max(1, lo)..min(n / 2 - 1, hi)) {
-                    best = max(best, hypot(res[s][b], ims[s][b]))
-                }
-                // частоты согласных и формант усиливаем, чтобы слова читались отчётливо
-                a[k] = (best * 4.0 / n * (f0 / 1000.0).coerceIn(0.25, 4.0).pow(0.6)).toFloat()
+                // сравниваем квадраты, корень берём один раз — это быстрее hypot
+                for (b in lows[k]..highs[k]) best = max(best, re[b] * re[b] + im[b] * im[b])
+                a[k] = (sqrt(best) * boost[k]).toFloat()
                 if (a[k] > gmax) gmax = a[k]
             }
             val p = ((f + 1) * 100L / nFrames).toInt()

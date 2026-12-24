@@ -94,7 +94,8 @@ class PianoRoll(context: Context) : View(context) {
         val tick = SystemClock.elapsedRealtime()
         if (p.isPlaying) {
             clock += (tick - lastTick) / 1000.0
-            if (abs(clock - real) > 0.12) clock = real
+            // большой разрыв — прыгаем, мелкий выравниваем незаметно, без рывков
+            if (abs(clock - real) > 0.25) clock = real else clock += (real - clock) * 0.03
         } else {
             clock = real
         }
@@ -188,7 +189,7 @@ class PianoRoll(context: Context) : View(context) {
 
         val p = player ?: return
         if (p.isPlaying) {
-            postInvalidateDelayed(33) // ~30 кадров/с, чтобы не грузить телефон
+            postInvalidateOnAnimation() // в такт экрану (90 Гц на Redmi Note 11)
         } else { // значок «играть», как в ленте видео
             val cx = w / 2
             val cy = (rollTop + keyTop) / 2

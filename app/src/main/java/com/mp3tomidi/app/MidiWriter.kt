@@ -11,8 +11,10 @@ object MidiWriter {
 
     private class Ev(val tick: Long, val on: Boolean, val midi: Int, val vel: Int)
 
-    private const val MIN_VELOCITY = 35
-    private const val MAX_VOICES = 6
+    private const val MIN_VELOCITY = 45 // как на экране пианино
+    private const val MAX_VOICES = 4
+    private const val MERGE_GAP = 0.05  // разрыв в один кадр склеиваем
+    private const val MIN_LENGTH = 0.06 // ноты в один кадр только нагружают плеер
 
     private class Held(val midi: Int, val start: Double, var end: Double, val velocity: Int)
 
@@ -23,7 +25,7 @@ object MidiWriter {
         for (n in notes.sortedBy { it.startSec }) {
             if (n.velocity < MIN_VELOCITY) continue
             val p = last[n.midi]
-            if (p != null && n.startSec - p.end < 0.01 && n.velocity <= p.velocity * 1.25 && n.endSec - p.start <= 1.0) {
+            if (p != null && n.startSec - p.end < MERGE_GAP && n.velocity <= p.velocity * 1.5 && n.endSec - p.start <= 2.0) {
                 p.end = n.endSec
                 continue
             }
@@ -33,7 +35,7 @@ object MidiWriter {
         }
         val result = ArrayList<Held>()
         val active = ArrayList<Held>()
-        for (h in merged) {
+        for (h in merged.filter { it.end - it.start >= MIN_LENGTH }) {
             active.removeAll { it.end <= h.start }
             if (active.size >= MAX_VOICES) {
                 val quiet = active.minByOrNull { it.velocity }!!
@@ -44,7 +46,7 @@ object MidiWriter {
             result.add(h)
             active.add(h)
         }
-        return result.filter { it.end > it.start }
+        return result.filter { it.end - it.start >= MIN_LENGTH }
     }
 
     fun write(notes: List<Note>): ByteArray {

@@ -3,6 +3,8 @@ package com.mp3tomidi.app
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import kotlin.math.*
 
 /** Рисует пианино по нотам и пишет WAV (моно, 16 бит). */
@@ -21,6 +23,15 @@ object Synth {
     private const val ATTACK_SEC = 0.006
     private const val RELEASE_TAU_SEC = 0.25 // затухание после отпускания клавиши
     private const val TAIL_SEC = 1.3
+    private const val SILENCE = 1e-3 // тише этого хвост ноты не слышно, не считаем
+
+    /** Добавляет кусок клавиши в общий буфер: потоки не мешают друг другу. */
+    private fun mix(out: FloatArray, block: FloatArray, base: Int) {
+        synchronized(out) {
+            for (k in 0 until min(block.size, out.size - base)) out[base + k] += block[k]
+        }
+        block.fill(0f)
+    }
 
     /** Все удары одной клавиши: огибающие складываются, гармоники идут с общей фазой. */
     private fun renderKey(midi: Int, notes: List<Note>, sr: Int, buf: FloatArray) {
@@ -46,6 +57,8 @@ object Synth {
         var tail = 0.0
         var i = 0
         var running = false
+        val block = FloatArray(4096)
+        var base = 0
         while (i < buf.size) {
             if (held >= 0 && i >= to) {
                 tail += v * min(1.0, (to - from).toDouble() / attack)
@@ -58,7 +71,7 @@ object Synth {
                 to = max(i + 1, (note.endSec * sr).toInt())
                 v = (note.velocity / 127.0).pow(2)
             }
-            if (held < 0 && tail < 1e-5) {
+            if (held < 0 && tail < SILENCE) {
                 tail = 0.0
                 running = false
                 if (next >= notes.size) break
@@ -82,10 +95,12 @@ object Synth {
                 y1[j] = y
                 sum += y * gain[j]
             }
-            buf[i] += (sum * env).toFloat()
+            if (i - base >= block.size) { mix(buf, block, base); base = i }
+            block[i - base] += (sum * env).toFloat()
             tail *= fall
             i++
         }
+        mix(buf, block, base)
     }
 
     /** Только громкость: общее усиление и мягкий лимитер пиков. Тембр не меняется. */
@@ -125,10 +140,19 @@ object Synth {
         val end = notes.maxOfOrNull { it.endSec } ?: 0.0
         val buf = FloatArray(((end + TAIL_SEC) * sr).toInt())
         val keys = notes.groupBy { it.midi }
-        var done = 0
-        for ((midi, list) in keys) {
-            renderKey(midi, list.sortedBy { it.startSec }, sr, buf)
-            onProgress(++done * 100 / keys.size)
+        // клавиши считаем параллельно, пару ядер оставляем экрану
+        val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 4)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            val jobs = keys.map { (midi, list) ->
+                pool.submit(Callable { renderKey(midi, list.sortedBy { it.startSec }, sr, buf) })
+            }
+            jobs.forEachIndexed { i, job ->
+                job.get()
+                onProgress((i + 1) * 100 / jobs.size)
+            }
+        } finally {
+            pool.shutdownNow()
         }
         loudness(buf, sr)
         val k = 32767f
