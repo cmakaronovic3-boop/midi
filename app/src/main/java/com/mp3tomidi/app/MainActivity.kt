@@ -101,7 +101,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        header = label(44f, Color.WHITE).apply { text = "MP3 → MIDI" }
+        header = label(44f, Color.WHITE).apply { text = "MP3 → WAV" }
         add(header, -2, 8)
         offline = label(19f, Color.parseColor("#FF6B6B")).apply { text = Net.OFFLINE_MSG; visibility = View.GONE }
         add(offline, -2, 12)
@@ -138,7 +138,7 @@ class MainActivity : Activity() {
         time = label(18f, Color.WHITE)
         add(time, -2, 0)
 
-        saveBtn = Ui.button(this, "Скачать MIDI") { askSave() }
+        saveBtn = Ui.button(this, "Скачать WAV") { askSave() }
         add(saveBtn, dp(56), 12)
         pickBtn = Ui.button(this, "Выбрать аудиофайл") { pickFile() }
         add(pickBtn, dp(56), 12)
@@ -237,7 +237,7 @@ class MainActivity : Activity() {
 
     private fun togglePlay() = Player.toggle(this)
 
-    private fun askSave() = open(Intent.ACTION_CREATE_DOCUMENT, "audio/midi", Player.midiName, REQ_SAVE)
+    private fun askSave() = open(Intent.ACTION_CREATE_DOCUMENT, "audio/wav", Player.wavName, REQ_SAVE)
 
     private fun displayName(uri: Uri): String {
         try {
@@ -260,14 +260,25 @@ class MainActivity : Activity() {
             Player.convert(this, uri, displayName(uri))
             return
         }
-        Player.status = try {
-            val os = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("не удалось открыть файл")
-            os.use { o ->
-                o.write(Player.midiBytes ?: throw IllegalStateException("сначала сконвертируй файл заново"))
-            }
-            "Сохранено"
-        } catch (t: Throwable) {
-            "Ошибка сохранения: " + (t.message ?: "")
+        if (Player.media == null) {
+            Player.status = "Сначала сконвертируй файл заново"
+            return
         }
+        Player.status = "Сохраняю…"
+        val app = applicationContext
+        // копируем в фоне, чтобы экран не подвисал
+        Thread {
+            val result = try {
+                val os = app.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("не удалось открыть файл")
+                os.use { o -> Player.wav(app).inputStream().use { it.copyTo(o) } }
+                "Сохранено"
+            } catch (t: Throwable) {
+                "Ошибка сохранения: " + (t.message ?: "")
+            }
+            runOnUiThread {
+                Player.status = result
+                Player.onChange?.invoke()
+            }
+        }.start()
     }
 }

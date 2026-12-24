@@ -79,7 +79,7 @@ class PlaybackService : Service() {
             }
             val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             b.setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("MP3 → MIDI")
+                .setContentTitle("MP3 → WAV")
                 .setContentText(Player.status)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)

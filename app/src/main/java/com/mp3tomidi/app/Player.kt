@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -19,15 +18,13 @@ object Player {
     var media: MediaPlayer? = null
         private set
     var notes: List<Note> = emptyList()
-    var midiBytes: ByteArray? = null
-    var midiName = "output.mid"
+    var wavName = "output.wav"
     var status = "Выбери MP3 (до 10 минут)"
     var busy = false
     var progress = 0
     var onChange: (() -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
-    private var enhancer: LoudnessEnhancer? = null
     private var app: Context? = null
     private var oldVolume = -1
     private var raisedTo = -1
@@ -52,7 +49,6 @@ object Player {
         release()
         busy = true
         progress = 0
-        midiBytes = null
         notes = emptyList()
         status = "Конвертирую: $name"
         onChange?.invoke()
@@ -70,14 +66,12 @@ object Player {
                 val dec = AudioDecoder.decode(c, uri) { p -> report(p * 30 / 100) }
                 val found = Transcriber.transcribe(dec.samples, dec.sampleRate) { p -> report(30 + p * 40 / 100) }
                 if (found.isEmpty()) throw IllegalStateException("Ноты не найдены: в файле тишина или только шум")
-                val bytes = MidiWriter.write(found)
                 wav(c).outputStream().buffered().use { os ->
                     Synth.writeWav(found, dec.sampleRate, os) { p -> report(70 + p * 30 / 100) }
                 }
                 main.post {
                     notes = found
-                    midiBytes = bytes
-                    midiName = name.substringBeforeLast('.', name) + ".mid"
+                    wavName = name.substringBeforeLast('.', name) + ".wav"
                     status = "Готово: ${found.size} нот"
                     prepare(c)
                     finish()
@@ -105,9 +99,6 @@ object Player {
         p.setDataSource(wav(c).absolutePath)
         p.prepare()
         p.setOnCompletionListener { stopped() }
-        enhancer = try {
-            LoudnessEnhancer(p.audioSessionId).apply { setTargetGain(600); enabled = true }
-        } catch (_: Throwable) { null }
         media = p
     }
 
@@ -144,8 +135,6 @@ object Player {
     private fun release() {
         if (media == null) return
         pause()
-        enhancer?.release()
-        enhancer = null
         media?.release()
         media = null
     }

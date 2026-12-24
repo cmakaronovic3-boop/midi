@@ -23,7 +23,7 @@ object Synth {
     private const val ATTACK_SEC = 0.006
     private const val RELEASE_TAU_SEC = 0.25 // затухание после отпускания клавиши
     private const val TAIL_SEC = 1.3
-    private const val SILENCE = 1e-3 // тише этого хвост ноты не слышно, не считаем
+    private const val SILENCE = 1e-4 // тише этого хвост ноты не слышно, не считаем
 
     /** Добавляет кусок клавиши в общий буфер: потоки не мешают друг другу. */
     private fun mix(out: FloatArray, block: FloatArray, base: Int) {

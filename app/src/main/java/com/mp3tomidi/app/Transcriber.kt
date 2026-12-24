@@ -76,6 +76,15 @@ object Transcriber {
         }
         if (gmax < 1e-3f) return emptyList()
         denoise(amp, gmax)
+        // паузы и тихое шипение между звуками не превращаем в ноты
+        val level = FloatArray(nFrames) { f ->
+            var e = 0.0
+            val end = min(x.size, (f + 1) * hop)
+            for (i in f * hop until end) e += x[i] * x[i]
+            sqrt(e / max(1, end - f * hop)).toFloat()
+        }
+        val loud = level.sortedArray()[(nFrames * 95L / 100).toInt().coerceAtMost(nFrames - 1)]
+        for (f in 0 until nFrames) if (level[f] < loud * 0.02f) amp[f].fill(0f)
         gmax = amp.maxOf { a -> a.max() }
         if (gmax <= 0f) return emptyList()
 
@@ -115,7 +124,7 @@ object Transcriber {
         // одиночные тихие «чирики» — это помехи, а не музыка
         val byKey = notes.groupBy { it.midi }
         notes.removeAll { n ->
-            n.endSec - n.startSec <= 0.05 && n.velocity < 50 &&
+            n.velocity < 38 || n.endSec - n.startSec <= 0.05 && n.velocity < 70 &&
                 byKey.getValue(n.midi).none { o ->
                     o !== n && (abs(o.startSec - n.endSec) < 0.05 || abs(n.startSec - o.endSec) < 0.05)
                 }
